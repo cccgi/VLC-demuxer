@@ -1,0 +1,41 @@
+This is a very feasible and genuinely interesting project — and there's a much lighter-weight path to it than "build a custom VLC fork." Let me verify the current state of VLC's plugin architecture before laying out the approach, since this is exactly the kind of API-detail thing that can go stale.Genuinely feasible, and there's good news: you don't need to build a full custom VLC fork at all. VLC has a well-established **out-of-tree plugin system** — you compile a standalone plugin (a `.dll` on Windows) against VLC's public SDK, drop it into VLC's existing plugins folder, and VLC auto-discovers it. No forking, no rebuilding VLC itself, no tracking upstream changes. This is confirmed directly by VLC's own project lead in the official forum, and there's real, current prior art of others doing exactly this kind of thing.
+
+## The right approach: a demux plugin, not a VLC fork
+
+VLC's demuxers are loadable modules implementing a documented `demux_t` interface (`Open`/`Close` callbacks, a capability priority score for format auto-detection). Critically, **your plugin doesn't need to reimplement video/audio decoding at all** — VLC already has excellent, mature MKV and AAC/M4A support built in. Since we have the exact byte-level `.skp` format spec, the plugin's job is much narrower than "write a media parser from scratch":
+
+1. **Recognize** `.skp` files via the `"HomeKara"` magic header (the `Open` probe callback)
+2. **Parse** the known header to locate the byte offsets of the embedded MKV and audio track(s) — logic we've already written and validated in Python
+3. **Chain into VLC's own existing demuxers** for each embedded sub-stream (video MKV range, audio1 range, audio2 range) rather than reimplementing container/codec parsing — a documented, supported VLC pattern
+4. **Merge the resulting elementary streams** into one `es_out` so VLC's UI shows exactly the video plus two selectable audio tracks — the same end result you get from our `ffmpeg`-based reconstruction, just produced live instead of pre-baked into a converted file
+
+This is a meaningfully smaller, more maintainable project than a VLC fork: a self-contained plugin of probably a few hundred to low-thousand lines of C, not something requiring ongoing rebasing against upstream VLC.
+
+## Concrete resources (the actual repos/docs to start from)
+
+- **`github.com/videolan/vlc`** — VLC's own source, specifically `modules/demux/` — dozens of real demuxer implementations to use as templates. Worth studying `matroska/mkv.cpp` (to see how VLC's own MKV support is structured) and any demuxer that chains into sub-streams as a pattern reference.
+- **VideoLAN Wiki, "Hacker Guide/How To Write a Module"** and **"OutOfTreeCompile"** — the official current documentation for exactly this workflow, including the Windows-specific SDK location (inside the `vlc-*-win*.7z` release archive's `sdk/` folder).
+- **`github.com/amCap1712/vlc-listenbrainz-plugin`** — a real, current out-of-tree plugin with a complete, working **Windows build recipe** (MSYS2 + mingw-w64 toolchain, downloading the VLC SDK archive, setting `PKG_CONFIG_PATH`, `make`) — directly reusable as your build-system template.
+- **`github.com/InterDigitalInc/VTMDecoder_VLCPlugin`** — real precedent of someone shipping a custom demux+decoder plugin pair for VLC on Windows, proving this exact "new container format" scenario is achievable with working prior art, not just theoretical.
+
+## Practical caveats worth flagging
+
+- **Plugin binary compatibility is tied to VLC's major version/ABI** — a plugin built against the VLC 3.x SDK works with VLC 3.x, not automatically with 4.x (which is still rolling out). Worth deciding upfront which VLC version you're targeting for daily use and pinning the SDK to match.
+- **Windows build toolchain is MSYS2/mingw-w64**, not directly Visual Studio, based on the real precedent above — matches the ecosystem VLC itself is built with.
+- **Recommended first step**: get VLC's official minimal "empty module" template loading successfully in your environment before writing any `.skp`-specific logic — validates the whole toolchain/plugin-discovery pipeline in isolation, so any early problems are toolchain problems, not format-logic problems.
+- Since this is a standalone plugin rather than a fork, it should keep working across VLC point-releases within the same major version without needing rebuilds — genuinely low ongoing maintenance once working.
+
+Want me to start sketching the actual plugin skeleton (the `Open`/`Close`/probe logic translating our confirmed header-parsing code into C, plus the sub-demux chaining approach) as a next step, or write this feasibility research up as a markdown doc first for you?
+
+---------
+
+Let me firm up one specific technical question before finalizing the architecture — whether VLC exposes a real, stable public API for spawning child demuxers on byte-range sub-streams (the core mechanism the recommended architecture depends on), since I don't want to build the plan around something I'm not confident is current.Found something important and concrete: VLC's actual exported symbol table (from the real `vlc-3.0.23` release) confirms a `stream_extractor` module capability (`vlc_stream_extractor_Attach`, `vlc_stream_extractor_CreateMRL`) — a real, public, dedicated mechanism for exposing sub-items *within* a container file as independently addressable streams (this is literally how VLC opens files inside a ZIP archive or a disc image today). That's a second, possibly cleaner candidate architecture worth weighing against the "aggregator demux" approach. Let me write up the full research and architecture plan now, being explicit about what's confirmed vs. what Phase 1 research still needs to nail down.**What's in it:**
+
+- **Confirmed findings** (grounded in real, current sources — VLC's official forum/wiki, and the actual exported symbol table from `vlc-3.0.23`): out-of-tree plugin building is officially supported, real working precedent exists for Windows builds, and there are genuinely **two viable architectural mechanisms** — a traditional "aggregator demux that spawns child demuxers" approach, and a `stream_extractor` sub-item mechanism (the same one VLC uses today to open files inside a ZIP archive) I found direct evidence of in VLC's public ABI.
+- **An honest recommendation with reasoning**: prototype the aggregator-demux approach first (better-documented, more established pattern), with the `stream_extractor` route kept as a validated fallback rather than asserting false certainty about which is definitively correct without having read the exact current VLC source myself.
+- **A 6-phase plan** from toolchain validation → probe-only detection → single-track MVP → full multi-track parity → robustness/edge cases → packaging and scale-testing, each with a concrete exit criterion.
+- **A proposed source tree and build scaffold**, directly modeled on the real working plugin repo I found.
+- **A testing strategy** that treats your already-validated Python parsing logic as the ground-truth oracle for the C port — explicitly designed to avoid re-discovering bugs we already found and fixed once (like the second-file-boundary parsing bug).
+- **An honest risk register** flagging the specific open questions Phase 1 needs to resolve before deeper investment, rather than glossing over uncertainty.
+
+This is ready as a starting brief — Phase 0 is deliberately scoped as a low-effort, clear-pass/fail first step to validate the whole toolchain before committing to the harder architectural work.

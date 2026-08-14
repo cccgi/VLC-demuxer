@@ -1,0 +1,15 @@
+make clean
+make
+make install
+"/c/Program Files/VideoLAN/VLC/vlc-cache-gen.exe" "/c/Program Files/VideoLAN/VLC/plugins"
+"/c/Program Files/VideoLAN/VLC/vlc.exe" --no-playlist-enqueue --started-from-file -vvv "/g/KaraokeAndroid4K/Favorites/Bên Ấy Em Có Ai Rồi - Châu Khải Phong.skp" > vlc_log.txt 2>&1
+
+grep -n -B 20 "video child demux pf_demux returned 0" vlc_log2.txt | head -n 60
+
+grep -n -B 40 "video child demux pf_demux returned 0" vlc_log3.txt | head -n 80
+
+head -n 200 vlc_log2.txt
+
+grep -i "skp:\|seek\|deadlock" vlc_log.txt
+
+grep -i "skp:\|seek\|pcr\|deadlock\|error" vlc_log.txt
